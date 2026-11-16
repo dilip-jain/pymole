@@ -9,8 +9,9 @@ import urllib.request
 import zipfile
 
 ARMADILLO_SOURCE = "https://sourceforge.net/projects/arma/files/armadillo-12.6.6.tar.xz"
-MOLE_REPO = "https://github.com/csrc-sdsu/mole/archive/refs/heads/main.zip"
-MOLE_DIR = "mole-main"
+MOLE_COMMIT = "5a980e459a8abf3b6e07f68937fd3072364ccd78"
+MOLE_REPO = f"https://github.com/csrc-sdsu/mole/archive/{MOLE_COMMIT}.zip"
+MOLE_DIR = f"mole-{MOLE_COMMIT}"
 
 def build_armadillo(source_dir) -> bool:
     """build Armadillo library."""
