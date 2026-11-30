@@ -154,6 +154,7 @@ InterpolFtoC = _operators.InterpolFtoC
 InterpolNtoC = _operators.InterpolNtoC
 RobinBC = _operators.RobinBC
 MixedBC = _operators.MixedBC
+Utils = _operators.Utils  # type: ignore[reportAttributeAccessIssue]
 
 __all__ = [
     'add_scalar_bc',
@@ -175,6 +176,7 @@ __all__ = [
     'InterpolNtoC',
     'RobinBC',
     'MixedBC',
+    'Utils',
     'MimeticGradient',
     'MimeticDivergence',
     'MimeticLaplacian',
@@ -275,6 +277,8 @@ class MimeticGradient(MimeticOperator):
         _cpp_operator: Underlying C++ gradient operator
     """
 
+    _mole_operator_kind = "gradient"
+
     def __init__(self, n: GridSize, h: GridSpacing,
                  boundary: AxisBoundaries = 'nonperiodic',
                  k: int = 2, dc=None, nc=None):
@@ -339,6 +343,8 @@ class MimeticDivergence(MimeticOperator):
         k: Order of accuracy
         _cpp_operator: Underlying C++ divergence operator
     """
+
+    _mole_operator_kind = "divergence"
 
     def __init__(self, n: GridSize, h: GridSpacing,
                  boundary: AxisBoundaries = 'nonperiodic',
@@ -405,6 +411,8 @@ class MimeticLaplacian(MimeticOperator):
         _cpp_operator: Underlying C++ Laplacian operator
     """
 
+    _mole_operator_kind = "laplacian"
+
     def __init__(self, n: GridSize, h: GridSpacing, k: int = 2):
         """Initialize the C++ Laplacian operator.
 
@@ -453,6 +461,8 @@ class MimeticInterpol(MimeticOperator):
         _cpp_operator: Underlying C++ interpolation operator
     """
 
+    _mole_operator_kind = "interpol"
+
     def __init__(self, n: GridSize, h: GridSpacing,
                  c: Union[float, Tuple[float, ...]] = 0.5):
         """Initialize the C++ interpolation operator.
@@ -497,6 +507,8 @@ class MimeticInterpol(MimeticOperator):
 class MimeticInterpolCtoF(MimeticOperator):
     """MOLE center-to-face interpolation operator using the C++ backend."""
 
+    _mole_operator_kind = "interpol_ctof"
+
     def __init__(self, n: GridSize, boundary: AxisBoundaries = 'nonperiodic',
                  k: int = 2, dc: Optional[Sequence[int]] = None,
                  nc: Optional[Sequence[int]] = None):
@@ -531,6 +543,8 @@ class MimeticInterpolCtoF(MimeticOperator):
 
 class MimeticInterpolCtoN(MimeticOperator):
     """MOLE center-to-node interpolation operator using the C++ backend."""
+
+    _mole_operator_kind = "interpol_cton"
 
     def __init__(self, n: GridSize, boundary: AxisBoundaries = 'nonperiodic',
                  k: int = 2, dc: Optional[Sequence[int]] = None,
@@ -567,6 +581,8 @@ class MimeticInterpolCtoN(MimeticOperator):
 class MimeticInterpolFtoC(MimeticOperator):
     """MOLE face-to-center interpolation operator using the C++ backend."""
 
+    _mole_operator_kind = "interpol_ftoc"
+
     def __init__(self, n: GridSize, boundary: AxisBoundaries = 'nonperiodic',
                  k: int = 2, dc: Optional[Sequence[int]] = None,
                  nc: Optional[Sequence[int]] = None):
@@ -601,6 +617,8 @@ class MimeticInterpolFtoC(MimeticOperator):
 
 class MimeticInterpolNtoC(MimeticOperator):
     """MOLE node-to-center interpolation operator using the C++ backend."""
+
+    _mole_operator_kind = "interpol_ntoc"
 
     def __init__(self, n: GridSize, boundary: AxisBoundaries = 'nonperiodic',
                  k: int = 2, dc: Optional[Sequence[int]] = None,
@@ -647,6 +665,8 @@ class MimeticRobinBC(MimeticOperator):
         b: Coefficient of Neumann component
         _cpp_operator: Underlying C++ RobinBC operator
     """
+
+    _mole_operator_kind = "robin_bc"
 
     def __init__(self, n: GridSize, h: GridSpacing, k: int = 2, a: float = 1.0, b: float = 0.0):
         """Initialize the C++ Robin BC operator.
@@ -726,6 +746,8 @@ class MimeticMixedBC(MimeticOperator):
         bc_dict: Dictionary specifying boundary conditions and coefficients
         _cpp_operator: Underlying C++ MixedBC operator
     """
+
+    _mole_operator_kind = "mixed_bc"
 
     def __init__(self, n: GridSize, h: GridSpacing, k: int = 2, **bc_dict):
         """Initialize the C++ Mixed BC operator.

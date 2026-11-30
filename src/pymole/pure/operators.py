@@ -194,9 +194,33 @@ def _normalize_grid(
     spacings = (float(h),) if isinstance(h, (int, float)) else tuple(float(step) for step in h)
     if not 1 <= len(dimensions) <= 3 or len(dimensions) != len(spacings):
         raise ValueError("Grid dimensions and spacings must have matching 1D, 2D, or 3D lengths")
-    if any(size <= 0 for size in dimensions) or any(step <= 0 for step in spacings):
+    if any(size <= 0 for size in dimensions) or any(
+        not np.isfinite(step) or step <= 0 for step in spacings
+    ):
         raise ValueError("Grid dimensions and spacings must be positive")
     return dimensions, spacings
+
+
+def _integer_vector(values: Sequence[int], name: str) -> List[int]:
+    try:
+        array = np.asarray(values)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise TypeError(f"{name} must be a one-dimensional integer sequence") from exc
+    if array.ndim != 1:
+        raise TypeError(f"{name} must be a one-dimensional integer sequence")
+    if array.size == 0:
+        return []
+    if array.dtype.kind not in "biu":
+        if array.dtype.kind != "O" or not all(
+            isinstance(value, (int, np.integer, bool, np.bool_))
+            for value in array
+        ):
+            raise TypeError(f"{name} must be a one-dimensional integer sequence")
+    int32 = np.iinfo(np.int32)
+    result = [int(value) for value in array]
+    if any(value < int32.min or value > int32.max for value in result):
+        raise TypeError(f"{name} values must fit in a signed 32-bit integer")
+    return result
 
 
 def _trimmed_identity_rows(size: int) -> csc_matrix:
@@ -337,6 +361,8 @@ class _PureMimeticOperator(MimeticOperator, ABC):
 class MimeticGradient(_PureMimeticOperator):
     """MOLE 1D gradient, including its periodic and staggered non-periodic grids."""
 
+    _mole_operator_kind = "gradient"
+
     def __init__(self, n: Union[int, Tuple[int, ...]], h: Union[float, Tuple[float, ...]],
                  boundary: AxisBoundaries = 'nonperiodic', k: int = 2,
                  dc=None, nc=None):
@@ -387,6 +413,8 @@ class MimeticGradient(_PureMimeticOperator):
 class MimeticDivergence(_PureMimeticOperator):
     """MOLE 1D divergence, including its periodic and staggered grids."""
 
+    _mole_operator_kind = "divergence"
+
     def __init__(self, n: Union[int, Tuple[int, ...]], h: Union[float, Tuple[float, ...]],
                  boundary: AxisBoundaries = 'nonperiodic', k: int = 2,
                  dc=None, nc=None):
@@ -411,6 +439,8 @@ class MimeticDivergence(_PureMimeticOperator):
 
 class MimeticLaplacian(_PureMimeticOperator):
     """MOLE 1D Laplacian, assembled from divergence times gradient."""
+
+    _mole_operator_kind = "laplacian"
 
     def __init__(self, n: Union[int, Tuple[int, ...]], h: Union[float, Tuple[float, ...]],
                  k: int = 2):
@@ -527,22 +557,21 @@ def _normalize_center_interpolator(
         raise ValueError("dc and nc must be supplied together")
 
     if dc is not None:
-        try:
-            dc_values = np.asarray(dc, dtype=np.int32).reshape(-1)
-            nc_values = np.asarray(nc, dtype=np.int32).reshape(-1)
-        except (TypeError, ValueError, OverflowError) as exc:
-            raise ValueError("dc and nc must contain integer coefficients") from exc
+        if nc is None:
+            raise ValueError("dc and nc must be supplied together")
+        dc_values = _integer_vector(dc, "dc")
+        nc_values = _integer_vector(nc, "nc")
         expected = 2 * len(dimensions)
-        if dc_values.size != expected or nc_values.size != expected:
+        if len(dc_values) != expected or len(nc_values) != expected:
             raise ValueError(f"dc and nc must each contain {expected} coefficients")
         modes = cast(AxisBoundaries, tuple(
             "periodic"
-            if not np.any(dc_values[2 * axis:2 * axis + 2])
-            and not np.any(nc_values[2 * axis:2 * axis + 2])
+            if not any(dc_values[2 * axis:2 * axis + 2])
+            and not any(nc_values[2 * axis:2 * axis + 2])
             else "nonperiodic"
             for axis in range(len(dimensions))
         ))
-        return dimensions, dc_values.tolist(), nc_values.tolist(), modes
+        return dimensions, dc_values, nc_values, modes
 
     modes = _axis_boundaries(boundary, len(dimensions))
     dc_values = [
@@ -617,6 +646,8 @@ def _build_mole_ctof(dimensions: Tuple[int, ...], k: int, dc, nc) -> csc_matrix:
 class MimeticInterpolCtoF(_PureMimeticOperator):
     """MOLE center-to-face interpolation operator for 1D, 2D, and 3D grids."""
 
+    _mole_operator_kind = "interpol_ctof"
+
     def __init__(self, n: Union[int, Tuple[int, ...]],
                  boundary: AxisBoundaries = "nonperiodic", k: int = 2,
                  dc: Optional[Sequence[int]] = None,
@@ -640,6 +671,8 @@ class MimeticInterpolCtoF(_PureMimeticOperator):
 
 class MimeticInterpolCtoN(_PureMimeticOperator):
     """MOLE center-to-node interpolation operator for 1D, 2D, and 3D grids."""
+
+    _mole_operator_kind = "interpol_cton"
 
     def __init__(self, n: Union[int, Tuple[int, ...]],
                  boundary: AxisBoundaries = "nonperiodic", k: int = 2,
@@ -755,6 +788,8 @@ def _build_mole_ftoc_axis(size: int, k: int, periodic: bool) -> csc_matrix:
 class MimeticInterpolFtoC(_PureMimeticOperator):
     """MOLE face-to-center interpolation operator for 1D, 2D, and 3D grids."""
 
+    _mole_operator_kind = "interpol_ftoc"
+
     def __init__(self, n: Union[int, Tuple[int, ...]],
                  boundary: AxisBoundaries = "nonperiodic", k: int = 2,
                  dc: Optional[Sequence[int]] = None,
@@ -811,6 +846,8 @@ class MimeticInterpolFtoC(_PureMimeticOperator):
 class MimeticInterpolNtoC(_PureMimeticOperator):
     """MOLE node-to-center interpolation operator for 1D, 2D, and 3D grids."""
 
+    _mole_operator_kind = "interpol_ntoc"
+
     def __init__(self, n: Union[int, Tuple[int, ...]],
                  boundary: AxisBoundaries = "nonperiodic", k: int = 2,
                  dc: Optional[Sequence[int]] = None,
@@ -844,6 +881,8 @@ class MimeticInterpolNtoC(_PureMimeticOperator):
 
 class MimeticInterpol(_PureMimeticOperator):
     """MOLE interpolation from nodal values to staggered values."""
+
+    _mole_operator_kind = "interpol"
 
     def __init__(self, n: Union[int, Tuple[int, ...]], h: Union[float, Tuple[float, ...]],
                  c: Union[float, Tuple[float, ...]] = 0.5):
@@ -935,6 +974,8 @@ def _assemble_mole_boundary(dims: Tuple[int, ...], axes: List[csc_matrix]) -> cs
 class MimeticRobinBC(_PureMimeticOperator):
     """MOLE Robin boundary-condition matrix for 1D, 2D, or 3D grids."""
 
+    _mole_operator_kind = "robin_bc"
+
     def __init__(self, n: Union[int, Tuple[int, ...]], h: Union[float, Tuple[float, ...]],
                  k: int = 2, a: float = 1.0, b: float = 0.0):
         dimensions, spacings = _normalize_grid(n, h)
@@ -988,6 +1029,8 @@ def _build_mole_mixed_axis(m: int, dx: float, k: int, left: str,
 
 class MimeticMixedBC(_PureMimeticOperator):
     """MOLE mixed Dirichlet, Neumann, and Robin boundary matrix."""
+
+    _mole_operator_kind = "mixed_bc"
 
     def __init__(self, n: Union[int, Tuple[int, ...]], h: Union[float, Tuple[float, ...]],
                  k: int = 2, **bc_dict):

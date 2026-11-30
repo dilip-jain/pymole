@@ -8,7 +8,9 @@
 #include <armadillo>
 
 #include <cmath>
+#include <set>
 #include <stdexcept>
+#include <string>
 
 #include <gradient.h>
 #include <divergence.h>
@@ -16,11 +18,13 @@
 #include <interpol.h>
 #include <robinbc.h>
 #include <mixedbc.h>
+#include <utils.h>
 #include <addscalarbc.h>
 #include <interpolCtoF.h>
 #include <interpolCtoN.h>
 #include <interpolFtoC.h>
 #include <interpolNtoC.h>
+#include <operators.h>
 
 namespace py = pybind11;
 using namespace arma;
@@ -160,6 +164,64 @@ arma::vec to_arma_vector(const std::vector<double>& values) {
           result(index) = values[index];
      }
      return result;
+}
+
+std::vector<double> to_std_vector(
+     const py::array_t<double, py::array::forcecast>& values) {
+     if (values.ndim() != 1) {
+          throw py::value_error("MOLE utility inputs must be one-dimensional vectors");
+     }
+     const auto input = values.unchecked<1>();
+     std::vector<double> result(static_cast<std::size_t>(input.shape(0)));
+     for (py::ssize_t index = 0; index < input.shape(0); ++index) {
+          result[static_cast<std::size_t>(index)] = input(index);
+     }
+     return result;
+}
+
+py::array_t<double> to_numpy_array(const arma::mat& values) {
+     py::array_t<double> result({
+          static_cast<py::ssize_t>(values.n_rows),
+          static_cast<py::ssize_t>(values.n_cols)
+     });
+     auto output = result.mutable_unchecked<2>();
+     for (arma::uword row = 0; row < values.n_rows; ++row) {
+          for (arma::uword column = 0; column < values.n_cols; ++column) {
+               output(static_cast<py::ssize_t>(row),
+                      static_cast<py::ssize_t>(column)) = values(row, column);
+          }
+     }
+     return result;
+}
+
+py::array_t<double> to_numpy_array(const arma::cube& values) {
+     py::array_t<double> result({
+          static_cast<py::ssize_t>(values.n_rows),
+          static_cast<py::ssize_t>(values.n_cols),
+          static_cast<py::ssize_t>(values.n_slices)
+     });
+     auto output = result.mutable_unchecked<3>();
+     for (arma::uword slice = 0; slice < values.n_slices; ++slice) {
+          for (arma::uword column = 0; column < values.n_cols; ++column) {
+               for (arma::uword row = 0; row < values.n_rows; ++row) {
+                    output(static_cast<py::ssize_t>(row),
+                           static_cast<py::ssize_t>(column),
+                           static_cast<py::ssize_t>(slice)) =
+                         values(row, column, slice);
+               }
+          }
+     }
+     return result;
+}
+
+arma::sp_mat scipy_to_arma_sparse(py::object matrix);
+
+arma::sp_mat to_arma_sparse(py::object value) {
+     const py::object scipy_sparse = py::module_::import("scipy.sparse");
+     if (!scipy_sparse.attr("issparse")(value).cast<bool>()) {
+          throw py::type_error("MOLE sparse utility inputs must be SciPy sparse matrices");
+     }
+     return scipy_to_arma_sparse(value);
 }
 
 arma::ivec to_arma_ivec(const std::vector<int>& values) {
@@ -311,6 +373,14 @@ py::array_t<double> apply_scalar_bc_rhs_1d_native(
      if (rhs_array.ndim() != 1) {
           throw py::value_error("rhs must be one-dimensional");
      }
+     if (boundary_values.size() < indices.size()) {
+          throw py::value_error("values must contain one entry for each index");
+     }
+     for (arma::uword index : indices) {
+          if (index >= static_cast<arma::uword>(rhs_array.shape(0))) {
+               throw py::index_error("indices contains an index outside rhs");
+          }
+     }
      arma::vec rhs(rhs_array.shape(0));
      auto rhs_values = rhs_array.unchecked<1>();
      for (arma::uword index = 0; index < rhs.n_elem; ++index) {
@@ -404,24 +474,211 @@ py::tuple add_scalar_bc_native(
  * Apply operator to a numpy array (dense vector)
  */
 template<typename T>
-py::array_t<double> apply_operator(const T& op, py::array_t<double> v) {
-    auto buf = v.request();
-    double* ptr = static_cast<double*>(buf.ptr);
-    std::vector<ssize_t> shape = buf.shape;
-    
-    // Convert numpy array to Armadillo vector
-    arma::vec arma_v(ptr, shape[0], false);
-    
-    // Apply operator (matrix-vector multiplication)
-    arma::vec result = static_cast<const sp_mat&>(op) * arma_v;
-    
-     py::array_t<double> output(result.n_elem);
-     std::copy(result.begin(), result.end(), output.mutable_data());
-     return output;
+py::array_t<double> apply_operator(
+    const T& op,
+    py::array_t<double, py::array::c_style | py::array::forcecast> values) {
+    if (values.ndim() != 1 && values.ndim() != 2) {
+        throw py::value_error("Operator input must be a vector or matrix");
+    }
+
+    const sp_mat& matrix = static_cast<const sp_mat&>(op);
+    if (static_cast<arma::uword>(values.shape(0)) != matrix.n_cols) {
+        throw py::value_error("Input rows must match the operator column count");
+    }
+
+    if (values.ndim() == 1) {
+        arma::vec vector(matrix.n_cols);
+        std::copy(
+            values.data(), values.data() + values.shape(0), vector.begin());
+        const arma::vec result = matrix * vector;
+        py::array_t<double> output(result.n_elem);
+        std::copy(result.begin(), result.end(), output.mutable_data());
+        return output;
+    }
+
+    const py::ssize_t column_count = values.shape(1);
+    py::array_t<double> output({
+        static_cast<py::ssize_t>(matrix.n_rows), column_count
+    });
+    const auto input = values.unchecked<2>();
+    auto result_array = output.mutable_unchecked<2>();
+    for (py::ssize_t column = 0; column < column_count; ++column) {
+        arma::vec vector(matrix.n_cols);
+        for (arma::uword row = 0; row < matrix.n_cols; ++row) {
+            vector(row) = input(static_cast<py::ssize_t>(row), column);
+        }
+        const arma::vec result = matrix * vector;
+        for (arma::uword row = 0; row < matrix.n_rows; ++row) {
+            result_array(static_cast<py::ssize_t>(row), column) = result(row);
+        }
+    }
+    return output;
 }
 
 template<typename T>
-void bind_sparse_matrix_methods(py::class_<T>& type) {
+void bind_operator_algebra(py::class_<T>& type, const char* operator_name) {
+     type.def("__mul__", [operator_name](
+          const T& matrix, py::object other) -> py::object {
+          const std::string left_name(operator_name);
+
+          if (py::isinstance<py::array>(other)) {
+               const py::array input = py::reinterpret_borrow<py::array>(other);
+               if (input.ndim() != 1) {
+                    throw py::value_error(
+                         "MOLE operator multiplication requires a vector");
+               }
+               const py::array_t<double> vector =
+                    py::array_t<double>::ensure(input);
+               if (!vector) {
+                    throw py::type_error("Vector values must be numeric");
+               }
+               const std::set<std::string> vector_operators = {
+                    "Divergence", "Gradient", "Laplacian", "Interpol",
+                    "InterpolCtoF", "InterpolCtoN", "InterpolFtoC",
+                    "InterpolNtoC"
+               };
+               if (vector_operators.count(left_name) == 0) {
+                    return py::reinterpret_borrow<py::object>(Py_NotImplemented);
+               }
+               return apply_operator<T>(matrix, vector);
+          }
+
+          if (PyNumber_Check(other.ptr())) {
+               const std::set<std::string> right_scalar_operators = {
+                    "Interpol", "Laplacian", "RobinBC", "InterpolCtoF",
+                    "InterpolCtoN", "InterpolFtoC", "InterpolNtoC"
+               };
+               if (right_scalar_operators.count(left_name) != 0) {
+                    const double scalar = py::cast<double>(other);
+                    const py::object self =
+                         py::cast(&matrix, py::return_value_policy::reference);
+                    if (left_name == "Interpol") {
+                         const arma::sp_mat result =
+                              py::cast<const Interpol&>(self) * scalar;
+                         return sparse_to_scipy<arma::sp_mat>(result);
+                    }
+                    if (left_name == "Laplacian") {
+                         const arma::sp_mat result =
+                              py::cast<const Laplacian&>(self) * scalar;
+                         return sparse_to_scipy<arma::sp_mat>(result);
+                    }
+                    if (left_name == "RobinBC") {
+                         const arma::sp_mat result =
+                              py::cast<const RobinBC&>(self) * scalar;
+                         return sparse_to_scipy<arma::sp_mat>(result);
+                    }
+                    if (left_name == "InterpolCtoF") {
+                         const arma::sp_mat result =
+                              py::cast<const InterpolCtoF&>(self) * scalar;
+                         return sparse_to_scipy<arma::sp_mat>(result);
+                    }
+                    if (left_name == "InterpolCtoN") {
+                         const arma::sp_mat result =
+                              py::cast<const InterpolCtoN&>(self) * scalar;
+                         return sparse_to_scipy<arma::sp_mat>(result);
+                    }
+                    if (left_name == "InterpolFtoC") {
+                         const arma::sp_mat result =
+                              py::cast<const InterpolFtoC&>(self) * scalar;
+                         return sparse_to_scipy<arma::sp_mat>(result);
+                    }
+                    const arma::sp_mat result =
+                         py::cast<const InterpolNtoC&>(self) * scalar;
+                    return sparse_to_scipy<arma::sp_mat>(result);
+               }
+          }
+
+          const py::object self =
+               py::cast(&matrix, py::return_value_policy::reference);
+          if (left_name == "Divergence" && py::isinstance<Gradient>(other)) {
+               const arma::sp_mat result =
+                    py::cast<const Divergence&>(self) *
+                    py::cast<const Gradient&>(other);
+               return sparse_to_scipy<arma::sp_mat>(result);
+          }
+          if (left_name == "InterpolCtoF" &&
+              py::isinstance<Divergence>(other)) {
+               const arma::sp_mat result =
+                    py::cast<const InterpolCtoF&>(self) *
+                    py::cast<const Divergence&>(other);
+               return sparse_to_scipy<arma::sp_mat>(result);
+          }
+          if (left_name == "InterpolFtoC" && py::isinstance<Gradient>(other)) {
+               const arma::sp_mat result =
+                    py::cast<const InterpolFtoC&>(self) *
+                    py::cast<const Gradient&>(other);
+               return sparse_to_scipy<arma::sp_mat>(result);
+          }
+          if (left_name == "Divergence" &&
+              py::isinstance<InterpolCtoF>(other)) {
+               const arma::sp_mat result =
+                    py::cast<const Divergence&>(self) *
+                    py::cast<const InterpolCtoF&>(other);
+               return sparse_to_scipy<arma::sp_mat>(result);
+          }
+          if (left_name == "Gradient" &&
+              py::isinstance<InterpolFtoC>(other)) {
+               const arma::sp_mat result =
+                    py::cast<const Gradient&>(self) *
+                    py::cast<const InterpolFtoC&>(other);
+               return sparse_to_scipy<arma::sp_mat>(result);
+          }
+          return py::reinterpret_borrow<py::object>(Py_NotImplemented);
+     })
+     .def("__rmul__", [operator_name](
+          const T& matrix, py::object other) -> py::object {
+          if (!PyNumber_Check(other.ptr())) {
+               return py::reinterpret_borrow<py::object>(Py_NotImplemented);
+          }
+          const std::string name(operator_name);
+          const std::set<std::string> left_scalar_operators = {
+               "Interpol", "Laplacian", "RobinBC"
+          };
+          if (left_scalar_operators.count(name) == 0) {
+               return py::reinterpret_borrow<py::object>(Py_NotImplemented);
+          }
+          const double scalar = py::cast<double>(other);
+          const py::object self =
+               py::cast(&matrix, py::return_value_policy::reference);
+          if (name == "Interpol") {
+               const arma::sp_mat result =
+                    scalar * py::cast<const Interpol&>(self);
+               return sparse_to_scipy<arma::sp_mat>(result);
+          }
+          if (name == "Laplacian") {
+               const arma::sp_mat result =
+                    scalar * py::cast<const Laplacian&>(self);
+               return sparse_to_scipy<arma::sp_mat>(result);
+          }
+          const arma::sp_mat result =
+               scalar * py::cast<const RobinBC&>(self);
+          return sparse_to_scipy<arma::sp_mat>(result);
+     })
+     .def("__add__", [operator_name](
+          const T& matrix, py::object other) -> py::object {
+          const std::string left_name(operator_name);
+          if (left_name != "Laplacian" ||
+              (!py::isinstance<RobinBC>(other) &&
+               !py::isinstance<MixedBC>(other))) {
+               return py::reinterpret_borrow<py::object>(Py_NotImplemented);
+          }
+          const py::object self =
+               py::cast(&matrix, py::return_value_policy::reference);
+          if (py::isinstance<RobinBC>(other)) {
+               const arma::sp_mat result =
+                    py::cast<const Laplacian&>(self) +
+                    py::cast<const RobinBC&>(other);
+               return sparse_to_scipy<arma::sp_mat>(result);
+          }
+          const arma::sp_mat result =
+               py::cast<const Laplacian&>(self) +
+               py::cast<const MixedBC&>(other);
+          return sparse_to_scipy<arma::sp_mat>(result);
+     });
+}
+
+template<typename T>
+void bind_sparse_matrix_methods(py::class_<T>& type, const char* name) {
      type.def("to_scipy_sparse", &sparse_to_scipy<T>)
          .def("apply", &apply_operator<T>, py::arg("v"))
          .def("__matmul__", &apply_operator<T>)
@@ -435,6 +692,7 @@ void bind_sparse_matrix_methods(py::class_<T>& type) {
               return static_cast<int>(
                    static_cast<const sp_mat&>(matrix).n_nonzero);
          });
+     bind_operator_algebra(type, name);
 }
 
 template<typename T>
@@ -457,7 +715,7 @@ void bind_directional_interpolator(py::module_& module, const char* name) {
                  return T(static_cast<arma::u16>(k), m, n, o, to_arma_ivec(dc), to_arma_ivec(nc));
             }), py::arg("k"), py::arg("m"), py::arg("n"), py::arg("o"),
                 py::arg("dc"), py::arg("nc"));
-      bind_sparse_matrix_methods(type);
+      bind_sparse_matrix_methods(type, name);
 }
 
 PYBIND11_MODULE(_operators, m) {
@@ -481,7 +739,8 @@ PYBIND11_MODULE(_operators, m) {
               "Apply the MOLE 1D scalar boundary RHS overload.");
     
     // ==================== Gradient Operator ====================
-     py::class_<Gradient>(m, "Gradient")
+     py::class_<Gradient> gradient_type(m, "Gradient");
+     gradient_type
         .def(py::init([](int k, arma::u32 m, double dx) {
             validate_stencil_inputs(k, {m}, {dx}, false);
             return Gradient(static_cast<arma::u16>(k), m, dx);
@@ -567,9 +826,11 @@ PYBIND11_MODULE(_operators, m) {
              const arma::vec weights = g.getP();
              return std::vector<double>(weights.begin(), weights.end());
         });
+     bind_operator_algebra(gradient_type, "Gradient");
     
     // ==================== Divergence Operator ====================
-     py::class_<Divergence>(m, "Divergence")
+     py::class_<Divergence> divergence_type(m, "Divergence");
+     divergence_type
         .def(py::init([](int k, arma::u32 m, double dx) {
             validate_stencil_inputs(k, {m}, {dx}, true, true);
             return Divergence(static_cast<arma::u16>(k), m, dx);
@@ -655,9 +916,11 @@ PYBIND11_MODULE(_operators, m) {
              const arma::vec weights = d.getQ();
              return std::vector<double>(weights.begin(), weights.end());
         });
+     bind_operator_algebra(divergence_type, "Divergence");
     
     // ==================== Laplacian Operator ====================
-     py::class_<Laplacian>(m, "Laplacian")
+     py::class_<Laplacian> laplacian_type(m, "Laplacian");
+     laplacian_type
         .def(py::init([](int k, arma::u32 m, double dx) {
             validate_stencil_inputs(k, {m}, {dx}, true);
             return Laplacian(static_cast<arma::u16>(k), m, dx);
@@ -717,9 +980,11 @@ PYBIND11_MODULE(_operators, m) {
             const sp_mat& sp = static_cast<const sp_mat&>(l);
             return (int)sp.n_nonzero;
         }, "Return number of non-zero elements");
+     bind_operator_algebra(laplacian_type, "Laplacian");
     
     // ==================== Interpolation Operator ====================
-     py::class_<Interpol>(m, "Interpol")
+     py::class_<Interpol> interpol_type(m, "Interpol");
+     interpol_type
         .def(py::init([](arma::u32 m, double c) {
             validate_interpolation_inputs({m}, {c});
             return Interpol(m, c);
@@ -777,9 +1042,11 @@ PYBIND11_MODULE(_operators, m) {
             const sp_mat& sp = static_cast<const sp_mat&>(i);
             return (int)sp.n_nonzero;
         }, "Return number of non-zero elements");
+     bind_operator_algebra(interpol_type, "Interpol");
     
     // ==================== RobinBC Boundary Condition ====================
-     py::class_<RobinBC>(m, "RobinBC")
+     py::class_<RobinBC> robin_type(m, "RobinBC");
+     robin_type
         .def(py::init([](int k, arma::u32 m, double dx, double a, double b) {
             validate_stencil_inputs(k, {m}, {dx}, false);
             return RobinBC(static_cast<arma::u16>(k), m, dx, a, b);
@@ -851,9 +1118,11 @@ PYBIND11_MODULE(_operators, m) {
             const sp_mat& sp = static_cast<const sp_mat&>(r);
             return (int)sp.n_nonzero;
         }, "Return number of non-zero elements");
+     bind_operator_algebra(robin_type, "RobinBC");
     
     // ==================== MixedBC Boundary Condition ====================
-     py::class_<MixedBC>(m, "MixedBC")
+     py::class_<MixedBC> mixed_type(m, "MixedBC");
+     mixed_type
         .def(py::init([](int k, arma::u32 m, double dx,
                          const std::string& left, const std::vector<double>& coeffs_left,
                          const std::string& right, const std::vector<double>& coeffs_right) {
@@ -980,9 +1249,92 @@ PYBIND11_MODULE(_operators, m) {
             const sp_mat& sp = static_cast<const sp_mat&>(m);
             return (int)sp.n_nonzero;
         }, "Return number of non-zero elements");
+     bind_operator_algebra(mixed_type, "MixedBC");
 
      bind_directional_interpolator<InterpolCtoF>(m, "InterpolCtoF");
      bind_directional_interpolator<InterpolCtoN>(m, "InterpolCtoN");
      bind_directional_interpolator<InterpolFtoC>(m, "InterpolFtoC");
      bind_directional_interpolator<InterpolNtoC>(m, "InterpolNtoC");
+
+     py::class_<Utils>(m, "Utils")
+          .def(py::init<>())
+          .def_static("spkron", [](py::object matrix_a, py::object matrix_b) {
+               const arma::sp_mat left = to_arma_sparse(matrix_a);
+               const arma::sp_mat right = to_arma_sparse(matrix_b);
+               return sparse_to_scipy<arma::sp_mat>(
+                    Utils::spkron(left, right));
+          }, py::arg("A"), py::arg("B"))
+          .def_static("spjoin_rows", [](py::object matrix_a, py::object matrix_b) {
+               const arma::sp_mat left = to_arma_sparse(matrix_a);
+               const arma::sp_mat right = to_arma_sparse(matrix_b);
+               if (left.n_rows != right.n_rows) {
+                    throw py::value_error(
+                         "Matrices must have the same number of rows");
+               }
+               return sparse_to_scipy<arma::sp_mat>(
+                    Utils::spjoin_rows(left, right));
+          }, py::arg("A"), py::arg("B"))
+          .def_static("spjoin_cols", [](py::object matrix_a, py::object matrix_b) {
+               const arma::sp_mat top = to_arma_sparse(matrix_a);
+               const arma::sp_mat bottom = to_arma_sparse(matrix_b);
+               if (top.n_cols != bottom.n_cols) {
+                    throw py::value_error(
+                         "Matrices must have the same number of columns");
+               }
+               return sparse_to_scipy<arma::sp_mat>(
+                    Utils::spjoin_cols(top, bottom));
+          }, py::arg("A"), py::arg("B"))
+          .def("meshgrid", [](Utils& utilities,
+                               py::array_t<double, py::array::forcecast> x,
+                               py::array_t<double, py::array::forcecast> y) {
+               const std::vector<double> x_values = to_std_vector(x);
+               const std::vector<double> y_values = to_std_vector(y);
+               if (x_values.empty() || y_values.empty()) {
+                    throw py::value_error(
+                         "meshgrid coordinate vectors must be nonempty");
+               }
+               arma::mat x_grid;
+               arma::mat y_grid;
+               utilities.meshgrid(
+                    to_arma_vector(x_values), to_arma_vector(y_values),
+                    x_grid, y_grid);
+               return py::make_tuple(
+                    to_numpy_array(x_grid), to_numpy_array(y_grid));
+          }, py::arg("x"), py::arg("y"))
+          .def("meshgrid", [](Utils& utilities,
+                               py::array_t<double, py::array::forcecast> x,
+                               py::array_t<double, py::array::forcecast> y,
+                               py::array_t<double, py::array::forcecast> z) {
+               const std::vector<double> x_values = to_std_vector(x);
+               const std::vector<double> y_values = to_std_vector(y);
+               const std::vector<double> z_values = to_std_vector(z);
+               if (x_values.empty() || y_values.empty() || z_values.empty()) {
+                    throw py::value_error(
+                         "meshgrid coordinate vectors must be nonempty");
+               }
+               arma::cube x_grid;
+               arma::cube y_grid;
+               arma::cube z_grid;
+               utilities.meshgrid(
+                    to_arma_vector(x_values), to_arma_vector(y_values),
+                    to_arma_vector(z_values), x_grid, y_grid, z_grid);
+               return py::make_tuple(
+                    to_numpy_array(x_grid), to_numpy_array(y_grid),
+                    to_numpy_array(z_grid));
+          }, py::arg("x"), py::arg("y"), py::arg("z"))
+          .def_static("trapz", [](
+               py::array_t<double, py::array::forcecast> x,
+               py::array_t<double, py::array::forcecast> y) {
+               const std::vector<double> x_values = to_std_vector(x);
+               const std::vector<double> y_values = to_std_vector(y);
+               if (x_values.size() != y_values.size()) {
+                    throw py::value_error(
+                         "x and y must have the same number of values");
+               }
+               if (x_values.size() < 2) {
+                    return 0.0;
+               }
+               return Utils::trapz(
+                    to_arma_vector(x_values), to_arma_vector(y_values));
+          }, py::arg("x"), py::arg("y"));
 }

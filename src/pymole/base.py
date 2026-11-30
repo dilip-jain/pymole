@@ -1,10 +1,41 @@
 """Base classes and interfaces for PyMOLE operators."""
 
 from abc import ABC, abstractmethod
-from typing import Optional, Tuple
+from numbers import Real
+from typing import Any, Optional, Tuple
 
 import numpy as np
 from scipy.sparse import csc_matrix
+
+
+_VECTOR_OPERATOR_KINDS = {
+    "divergence",
+    "gradient",
+    "laplacian",
+    "interpol",
+    "interpol_ctof",
+    "interpol_cton",
+    "interpol_ftoc",
+    "interpol_ntoc",
+}
+_RIGHT_SCALAR_OPERATOR_KINDS = {
+    "interpol",
+    "laplacian",
+    "robin_bc",
+    "interpol_ctof",
+    "interpol_cton",
+    "interpol_ftoc",
+    "interpol_ntoc",
+}
+_LEFT_SCALAR_OPERATOR_KINDS = {"interpol", "laplacian", "robin_bc"}
+_COMPOSITION_OPERATOR_KINDS = {
+    ("divergence", "gradient"),
+    ("interpol_ctof", "divergence"),
+    ("interpol_ftoc", "gradient"),
+    ("divergence", "interpol_ctof"),
+    ("gradient", "interpol_ftoc"),
+}
+
 
 class MimeticOperator(ABC):
     """Abstract base class for all mimetic operators.
@@ -14,6 +45,8 @@ class MimeticOperator(ABC):
         h (float): Grid spacing
         _matrix (scipy.sparse.spmatrix): Sparse matrix representation of the operator
     """
+
+    _mole_operator_kind: Optional[str] = None
 
     def __init__(self, n: int, h: float):
         """Initialize the mimetic operator.
@@ -30,6 +63,42 @@ class MimeticOperator(ABC):
         self.n = n
         self.h = h
         self._matrix: Optional[csc_matrix] = None
+
+    def __mul__(self, other: Any) -> Any:
+        kind = self._mole_operator_kind
+        if isinstance(other, np.ndarray):
+            if kind not in _VECTOR_OPERATOR_KINDS:
+                return NotImplemented
+            if other.ndim != 1:
+                raise ValueError("MOLE operator multiplication requires a vector")
+            return self.matrix @ other
+
+        if isinstance(other, Real):
+            if kind not in _RIGHT_SCALAR_OPERATOR_KINDS:
+                return NotImplemented
+            return csc_matrix(self.matrix * float(other))
+
+        other_kind = getattr(other, "_mole_operator_kind", None)
+        if (kind, other_kind) in _COMPOSITION_OPERATOR_KINDS:
+            return csc_matrix(self.matrix @ other.matrix)
+        return NotImplemented
+
+    def __rmul__(self, other: Any) -> Any:
+        if (
+            isinstance(other, Real)
+            and self._mole_operator_kind in _LEFT_SCALAR_OPERATOR_KINDS
+        ):
+            return csc_matrix(float(other) * self.matrix)
+        return NotImplemented
+
+    def __add__(self, other: Any) -> Any:
+        if (
+            self._mole_operator_kind == "laplacian"
+            and getattr(other, "_mole_operator_kind", None)
+            in {"robin_bc", "mixed_bc"}
+        ):
+            return csc_matrix(self.matrix + other.matrix)
+        return NotImplemented
 
     @abstractmethod
     def _build_matrix(self) -> csc_matrix:
@@ -52,11 +121,7 @@ class MimeticOperator(ABC):
         """
         if self._matrix is None:
             self._matrix = self._build_matrix()
-        result = self._matrix @ x
-        if np.issubdtype(np.asarray(result).dtype, np.floating):
-            result = np.asarray(result)
-            result[np.abs(result) < 1e-13] = 0.0
-        return result
+        return self._matrix @ x
 
     @property
     def matrix(self) -> csc_matrix:

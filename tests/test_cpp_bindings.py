@@ -79,6 +79,51 @@ def test_divergence_application_matches_matrix():
     )
 
 
+@pytest.mark.parametrize("backend", ["python", "cpp"])
+def test_operator_application_matches_for_strided_and_matrix_inputs(backend):
+    """Keep vector and matrix application consistent across both APIs."""
+    previous_backend = pymole.get_backend()
+    try:
+        pymole.use_backend(backend)
+        operators = (
+            pymole.Gradient(2, 8, 0.125),
+            pymole.create_gradient(8, 0.125),
+        )
+        vector = np.arange(20.0)[::2]
+        matrix = np.column_stack((vector, vector + 1.0))
+        tiny_vector = np.zeros(10)
+        tiny_vector[1] = 1e-16
+
+        for operator in operators:
+            sparse_matrix = operator.to_scipy_sparse()
+            np.testing.assert_allclose(
+                operator @ vector,
+                sparse_matrix @ vector,
+                rtol=1e-13,
+                atol=1e-30,
+            )
+            np.testing.assert_allclose(
+                operator.apply(matrix),
+                sparse_matrix @ matrix,
+                rtol=1e-13,
+                atol=1e-30,
+            )
+            np.testing.assert_allclose(
+                operator * vector,
+                sparse_matrix @ vector,
+                rtol=1e-13,
+                atol=1e-30,
+            )
+            expected_tiny = sparse_matrix @ tiny_vector
+            actual_tiny = operator @ tiny_vector
+            assert np.any(expected_tiny != 0.0)
+            np.testing.assert_allclose(
+                actual_tiny, expected_tiny, rtol=1e-13, atol=1e-30
+            )
+    finally:
+        pymole.use_backend(previous_backend)
+
+
 def test_laplacian_is_divergence_composed_with_gradient():
     """Check the native Laplacian equals divergence composed with gradient."""
     native = _native_backend()
@@ -447,6 +492,12 @@ def test_public_operator_signatures_match_python():
     assert "boundary" not in inspect.signature(native.MimeticInterpol).parameters
 
 
+def test_backend_public_exports_match():
+    """Keep the backend modules' public names interchangeable."""
+    native = _native_backend()
+    assert set(pure.__all__) == set(native.__all__)
+
+
 def test_package_root_constructor_overloads_match_pure_contract():
     """Expose the same constructor overloads through the backend dispatcher."""
     for name in (
@@ -485,6 +536,7 @@ def test_mole_shaped_raw_constructors_match_both_backends():
             (native.Divergence(2, 8, 0.125), pure.Divergence(2, 8, 0.125)),
             (native.Laplacian(2, 8, 0.125), pure.Laplacian(2, 8, 0.125)),
             (native.Interpol(9, 0.4), pure.Interpol(9, 0.4)),
+            (native.Interpol(9, 0.0), pure.Interpol(9, 0.0)),
             (
                 native.InterpolCtoF(2, 9, [1, 1], [0, 0]),
                 pure.InterpolCtoF(2, 9, [1, 1], [0, 0]),
@@ -573,28 +625,66 @@ def test_mole_shaped_raw_constructors_match_both_backends():
 
 
 @pytest.mark.parametrize(
-    ("name", "arguments"),
+    ("name", "arguments", "exception"),
     [
-        ("Gradient", (3, 8, 0.125)),
-        ("Gradient", (2, 0, 0.125)),
-        ("Divergence", (2, 4, 0.125)),
-        ("Laplacian", (2, 4, 0.125)),
-        ("Interpol", (9, 1.5)),
-        ("Interpol", (3, 0.5)),
-        ("InterpolCtoF", (2, 9, [1], [0, 0])),
-        ("InterpolCtoN", (2, 9, [1], [0, 0])),
-        ("InterpolFtoC", (2, 9, [1], [0, 0])),
-        ("InterpolNtoC", (2, 9, [1], [0, 0])),
-        ("RobinBC", (3, 9, 0.125, 1.0, 0.5)),
-        ("MixedBC", (2, 9, 0.125, "Invalid", [1.0], "Neumann", [0.0])),
+        ("Gradient", (3, 8, 0.125), ValueError),
+        ("Gradient", (2, 0, 0.125), ValueError),
+        ("Divergence", (2, 4, 0.125), ValueError),
+        ("Laplacian", (2, 4, 0.125), ValueError),
+        ("Interpol", (9, 1.5), ValueError),
+        ("Interpol", (3, 0.5), ValueError),
+        ("InterpolCtoF", (2, 9, [1], [0, 0]), ValueError),
+        ("InterpolCtoN", (2, 9, [1], [0, 0]), ValueError),
+        ("InterpolFtoC", (2, 9, [1], [0, 0]), ValueError),
+        ("InterpolNtoC", (2, 9, [1], [0, 0]), ValueError),
+        ("RobinBC", (3, 9, 0.125, 1.0, 0.5), ValueError),
+        ("MixedBC", (2, 9, 0.125, "Invalid", [1.0], "Neumann", [0.0]), ValueError),
+        ("Gradient", (2, 8, 0.125, [0.5, 0], [0, 0]), TypeError),
+        ("InterpolCtoF", (2, 9, [[1, 0]], [0, 0]), TypeError),
+        ("Gradient", (2, 8, 0.125, [2**40, 0], [0, 0]), TypeError),
+        ("Gradient", (2, -8, 0.125), TypeError),
+        ("Gradient", (2, 8, float("nan")), ValueError),
+        ("Gradient", (2, 8, float("inf")), ValueError),
+        ("Gradient", (True, 8, 0.125), ValueError),
     ],
 )
-def test_mole_constructor_validation_matches_across_backends(name, arguments):
+def test_mole_constructor_validation_matches_across_backends(
+    name, arguments, exception
+):
     """Reject invalid MOLE constructor inputs consistently on both backends."""
     native = _native_backend()
     for backend in (pure, native):
-        with pytest.raises(ValueError):
+        with pytest.raises(exception):
             getattr(backend, name)(*arguments)
+
+
+@pytest.mark.parametrize("spacing", [float("nan"), float("inf")])
+def test_high_level_grid_spacing_validation_matches_across_backends(spacing):
+    """Reject non-finite grid spacings in both high-level implementations."""
+    native = _native_backend()
+    for backend, operator in (
+        (pure, pure.MimeticGradient),
+        (native, native.MimeticGradient),
+    ):
+        with pytest.raises(ValueError):
+            operator(8, spacing)
+
+
+@pytest.mark.parametrize(
+    "name",
+    (
+        "MimeticInterpolCtoF",
+        "MimeticInterpolCtoN",
+        "MimeticInterpolFtoC",
+        "MimeticInterpolNtoC",
+    ),
+)
+def test_directional_interpolators_reject_noninteger_coefficients(name):
+    """Keep integer coefficient validation consistent for all directional forms."""
+    native = _native_backend()
+    for backend in (pure, native):
+        with pytest.raises(TypeError):
+            getattr(backend, name)(9, dc=[0.5, 0], nc=[0, 0])
 
 
 @pytest.mark.parametrize(
@@ -629,3 +719,216 @@ def test_gradient_and_divergence_public_attributes_match_python(
         rtol=0,
         atol=1e-12,
     )
+
+
+@pytest.mark.parametrize("backend", ["python", "cpp"])
+def test_mole_operator_algebra_matches_sparse_reference(backend):
+    """Expose the operator overloads declared by pinned MOLE in both backends."""
+    previous_backend = pymole.get_backend()
+    try:
+        pymole.use_backend(backend)
+        gradient = pymole.Gradient(2, 9, 0.125)
+        divergence = pymole.Divergence(2, 9, 0.125)
+        laplacian = pymole.Laplacian(2, 9, 0.125)
+        interpolation = pymole.Interpol(9, 0.4)
+        c_to_f = pymole.InterpolCtoF(2, 9, [1, 1], [0, 0])
+        c_to_n = pymole.InterpolCtoN(2, 9, [1, 1], [0, 0])
+        f_to_c = pymole.InterpolFtoC(2, 9, [1, 1], [0, 0])
+        n_to_c = pymole.InterpolNtoC(2, 9, [1, 1], [0, 0])
+        robin = pymole.RobinBC(2, 9, 0.125, 1.0, 0.5)
+        mixed = pymole.MixedBC(
+            2, 9, 0.125, "Dirichlet", [1.0], "Neumann", [0.0]
+        )
+
+        compositions = (
+            (divergence, gradient),
+            (c_to_f, divergence),
+            (f_to_c, gradient),
+            (divergence, c_to_f),
+            (gradient, f_to_c),
+        )
+        for left, right in compositions:
+            result = left * right
+            assert sparse.issparse(result)
+            assert sparse.isspmatrix_csc(result)
+            result = sparse.csc_matrix(result)
+            expected = sparse.csc_matrix(
+                left.to_scipy_sparse() @ right.to_scipy_sparse()
+            )
+            np.testing.assert_allclose(
+                result.toarray(), expected.toarray(), rtol=0.0, atol=1e-12
+            )
+
+        for boundary_operator in (robin, mixed):
+            result = sparse.csc_matrix(laplacian + boundary_operator)
+            assert sparse.isspmatrix_csc(result)
+            expected = sparse.csc_matrix(
+                laplacian.to_scipy_sparse()
+                + boundary_operator.to_scipy_sparse()
+            )
+            np.testing.assert_allclose(
+                result.toarray(), expected.toarray(), rtol=0.0, atol=1e-12
+            )
+
+        for operator in (
+            gradient,
+            divergence,
+            laplacian,
+            interpolation,
+            c_to_f,
+            c_to_n,
+            f_to_c,
+            n_to_c,
+        ):
+            vector = np.linspace(0.0, 1.0, operator.shape()[1])
+            np.testing.assert_allclose(
+                operator * vector,
+                operator.to_scipy_sparse() @ vector,
+                rtol=0.0,
+                atol=1e-12,
+            )
+            assert isinstance(operator * vector, np.ndarray)
+
+        for operator in (
+            interpolation, laplacian, robin, c_to_f, c_to_n, f_to_c, n_to_c
+        ):
+            np.testing.assert_allclose(
+                sparse.csc_matrix(operator * 2.0).toarray(),
+                (operator.to_scipy_sparse() * 2.0).toarray(),
+                rtol=0.0,
+                atol=1e-12,
+            )
+            assert sparse.isspmatrix_csc(sparse.csc_matrix(operator * 2.0))
+        for operator in (interpolation, laplacian, robin):
+            np.testing.assert_allclose(
+                sparse.csc_matrix(2.0 * operator).toarray(),
+                (operator.to_scipy_sparse() * 2.0).toarray(),
+                rtol=0.0,
+                atol=1e-12,
+            )
+    finally:
+        pymole.use_backend(previous_backend)
+
+
+@pytest.mark.parametrize("backend", ["python", "cpp"])
+def test_factory_operator_algebra_matches_sparse_reference(backend):
+    """Expose MOLE algebra consistently on backend-selected factory results."""
+    previous_backend = pymole.get_backend()
+    try:
+        pymole.use_backend(backend)
+        gradient = pymole.create_gradient(9, 0.125)
+        divergence = pymole.create_divergence(9, 0.125)
+        laplacian = pymole.create_laplacian(9, 0.125)
+        c_to_f = pymole.create_interpol_c_to_f(9)
+        f_to_c = pymole.create_interpol_f_to_c(9)
+        robin = pymole.create_robin_bc(9, 0.125)
+        mixed = pymole.create_mixed_bc(
+            9,
+            0.125,
+            left="Dirichlet",
+            coeffs_left=[1.0],
+            right="Neumann",
+            coeffs_right=[0.0],
+        )
+
+        for left, right in (
+            (divergence, gradient),
+            (c_to_f, divergence),
+            (f_to_c, gradient),
+            (divergence, c_to_f),
+            (gradient, f_to_c),
+        ):
+            np.testing.assert_allclose(
+                (left * right).toarray(),
+                sparse.csc_matrix(left.matrix @ right.matrix).toarray(),
+                rtol=0.0,
+                atol=1e-12,
+            )
+        for boundary_operator in (robin, mixed):
+            np.testing.assert_allclose(
+                (laplacian + boundary_operator).toarray(),
+                (laplacian.matrix + boundary_operator.matrix).toarray(),
+                rtol=0.0,
+                atol=1e-12,
+            )
+    finally:
+        pymole.use_backend(previous_backend)
+
+
+@pytest.mark.parametrize("backend", ["python", "cpp"])
+def test_mole_utils_match_scipy_and_numpy_references(backend):
+    """Expose pinned MOLE sparse/grid utilities through either backend."""
+    previous_backend = pymole.get_backend()
+    try:
+        pymole.use_backend(backend)
+        matrix_a = sparse.csc_matrix([[1.0, 0.0], [2.0, 3.0]])
+        matrix_b = sparse.csc_matrix([[0.0, 4.0], [5.0, 0.0]])
+        np.testing.assert_allclose(
+            pymole.Utils.spkron(matrix_a, matrix_b).toarray(),
+            sparse.kron(matrix_a, matrix_b, format="csc").toarray(),
+        )
+        np.testing.assert_allclose(
+            pymole.Utils.spkron(A=matrix_a, B=matrix_b).toarray(),
+            sparse.kron(matrix_a, matrix_b, format="csc").toarray(),
+        )
+        np.testing.assert_allclose(
+            pymole.Utils.spjoin_rows(matrix_a, matrix_b).toarray(),
+            sparse.hstack((matrix_a, matrix_b), format="csc").toarray(),
+        )
+        np.testing.assert_allclose(
+            pymole.Utils.spjoin_cols(matrix_a, matrix_b).toarray(),
+            sparse.vstack((matrix_a, matrix_b), format="csc").toarray(),
+        )
+        assert sparse.isspmatrix_csc(pymole.Utils.spkron(matrix_a, matrix_b))
+        assert sparse.isspmatrix_csc(
+            pymole.Utils.spjoin_rows(matrix_a, matrix_b)
+        )
+        assert sparse.isspmatrix_csc(
+            pymole.Utils.spjoin_cols(matrix_a, matrix_b)
+        )
+
+        x = np.array([1.0, 2.0, 3.0])
+        y = np.array([-1.0, 0.5])
+        x_grid, y_grid = pymole.Utils().meshgrid(x, y)
+        expected_x, expected_y = np.meshgrid(x, y, indexing="xy")
+        np.testing.assert_array_equal(x_grid, expected_x)
+        np.testing.assert_array_equal(y_grid, expected_y)
+        keyword_x_grid, keyword_y_grid = pymole.Utils().meshgrid(x=x, y=y)
+        np.testing.assert_array_equal(keyword_x_grid, expected_x)
+        np.testing.assert_array_equal(keyword_y_grid, expected_y)
+
+        z = np.array([4.0, 5.0])
+        x_grid, y_grid, z_grid = pymole.Utils().meshgrid(x, y, z)
+        expected_x, expected_y, expected_z = np.meshgrid(
+            x, y, z, indexing="ij"
+        )
+        np.testing.assert_array_equal(x_grid, expected_x)
+        np.testing.assert_array_equal(y_grid, expected_y)
+        np.testing.assert_array_equal(z_grid, expected_z)
+        x_values = np.array([0.0, 1.0])
+        y_values = np.array([1.0, 2.0])
+        assert pymole.Utils.trapz(x_values, y_values) == 1.5
+        assert pymole.Utils.trapz(x=x_values, y=y_values) == 1.5
+        assert not hasattr(pymole.Utils, "spsolve_eigen")
+    finally:
+        pymole.use_backend(previous_backend)
+
+
+@pytest.mark.parametrize("backend", ["python", "cpp"])
+def test_1d_scalar_rhs_helper_matches_mole_mutation_rules(backend):
+    """Expose the same 1D scalar RHS helper and validation in both modules."""
+    previous_backend = pymole.get_backend()
+    try:
+        pymole.use_backend(backend)
+        helper = getattr(pure if backend == "python" else _native_backend(),
+                         "apply_scalar_bc_rhs_1d")
+        rhs = np.zeros(5)
+        updated = helper(rhs, [2.0, 3.0], [0, 4])
+        np.testing.assert_array_equal(updated, [2.0, 0.0, 0.0, 0.0, 3.0])
+        np.testing.assert_array_equal(rhs, np.zeros(5))
+        with pytest.raises(ValueError, match="one entry"):
+            helper(rhs, [2.0], [0, 4])
+        with pytest.raises(IndexError, match="outside rhs"):
+            helper(rhs, [2.0], [5])
+    finally:
+        pymole.use_backend(previous_backend)
