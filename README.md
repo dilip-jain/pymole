@@ -37,11 +37,28 @@ x = np.linspace(0.0, 1.0, m + 2)
 result = grad @ x
 ```
 
-The MOLE C++ constructor forms are also exposed at package level and use the
+The supported MOLE constructor forms are exposed at package level and use the
 selected backend. For example, `pymole.Gradient(k, m, dx)` and
 `pymole.InterpolCtoF(k, m, dc, nc)` accept the same arguments whether the
 Python or C++ backend is selected. `pymole.cpp.Gradient` and
 `pymole.pure.Gradient` expose the corresponding backend-specific constructors.
+The upstream `Interpol(bool type, ...)` overload family is not exposed by
+PyMOLE yet.
+
+The MOLE operator algebra is available with either selected backend. Operator
+composition (`D * G`, the interpolation/divergence and interpolation/gradient
+combinations defined by MOLE), vector application (`G * x`), Laplacian
+boundary additions (`L + RobinBC` or `L + MixedBC`), and the scalar
+multiplications defined by MOLE return SciPy CSC matrices or NumPy vectors.
+Unsupported operator combinations are not treated as general-purpose matrix
+algebra.
+
+The `pymole.Utils` class exposes MOLE's `spkron`, `spjoin_rows`,
+`spjoin_cols`, `meshgrid`, and `trapz` utilities on both backends. Sparse
+utilities accept SciPy sparse matrices. `meshgrid` returns coordinate arrays:
+2D uses MOLE's `xy` layout and 3D uses its `ij` layout. MOLE's
+`spsolve_eigen` is conditional on an Eigen-enabled MOLE build; this package's
+current build does not enable Eigen, so that method is unavailable.
 
 For non-periodic 1D operators, gradient maps `m + 2` nodal values to `m + 1` values, divergence maps `m + 1` values to `m + 2`, and the Laplacian is `(m + 2) x (m + 2)` and is assembled as divergence times gradient. The supplied spacing is used directly.
 

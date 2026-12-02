@@ -43,6 +43,7 @@ __all__ = [
     'InterpolNtoC',
     'RobinBC',
     'MixedBC',
+    'Utils',
     'create_gradient',
     'create_divergence',
     'create_laplacian',
@@ -68,6 +69,9 @@ class _MoleOperator(Protocol):
     def to_scipy_sparse(self) -> sparse.csc_matrix: ...
     def apply(self, v: np.ndarray) -> np.ndarray: ...
     def __matmul__(self, v: np.ndarray) -> np.ndarray: ...
+    def __mul__(self, other: Any) -> Any: ...
+    def __rmul__(self, other: Any) -> Any: ...
+    def __add__(self, other: Any) -> Any: ...
     def shape(self) -> Tuple[int, int]: ...
     def nnz(self) -> int: ...
 
@@ -88,6 +92,63 @@ def _dispatch_mole_operator(name: str, *args: Any, **kwargs: Any) -> Any:
     else:
         backend_module = pure
     return getattr(backend_module, name)(*args, **kwargs)
+
+
+class Utils:
+    """Backend-selecting access to MOLE's sparse and grid utilities.
+
+    The pinned MOLE build does not enable its optional Eigen-only
+    ``spsolve_eigen`` function, so it is unavailable on both backends.
+    """
+
+    @staticmethod
+    def _backend_module():
+        if get_backend() == 'cpp':
+            # pylint: disable=import-outside-toplevel
+            from . import cpp
+            return cpp
+        return pure
+
+    @staticmethod
+    def spkron(
+        A: sparse.spmatrix, B: sparse.spmatrix
+    ) -> sparse.csc_matrix:
+        return Utils._backend_module().Utils.spkron(A, B)
+
+    @staticmethod
+    def spjoin_rows(
+        A: sparse.spmatrix, B: sparse.spmatrix
+    ) -> sparse.csc_matrix:
+        return Utils._backend_module().Utils.spjoin_rows(A, B)
+
+    @staticmethod
+    def spjoin_cols(
+        A: sparse.spmatrix, B: sparse.spmatrix
+    ) -> sparse.csc_matrix:
+        return Utils._backend_module().Utils.spjoin_cols(A, B)
+
+    @overload
+    def meshgrid(
+        self, x: np.ndarray, y: np.ndarray
+    ) -> Tuple[np.ndarray, np.ndarray]: ...
+    @overload
+    def meshgrid(
+        self, x: np.ndarray, y: np.ndarray, z: np.ndarray
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]: ...
+    def meshgrid(
+        self, x: np.ndarray, y: np.ndarray, z: Optional[np.ndarray] = None
+    ) -> Union[
+        Tuple[np.ndarray, np.ndarray],
+        Tuple[np.ndarray, np.ndarray, np.ndarray],
+    ]:
+        backend_utils = Utils._backend_module().Utils()
+        if z is None:
+            return backend_utils.meshgrid(x, y)
+        return backend_utils.meshgrid(x, y, z)
+
+    @staticmethod
+    def trapz(x: np.ndarray, y: np.ndarray) -> float:
+        return Utils._backend_module().Utils.trapz(x, y)
 
 
 @overload

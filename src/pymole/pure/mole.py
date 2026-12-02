@@ -16,27 +16,32 @@ from .operators import (
     MimeticLaplacian,
     MimeticMixedBC,
     MimeticRobinBC,
+    _integer_vector,
 )
 
 
 def _validate_order(k: int) -> int:
-    if not isinstance(k, (int, np.integer)) or isinstance(k, (bool, np.bool_)):
+    if not isinstance(k, (int, np.integer, bool, np.bool_)):
         raise TypeError("k must be an integer")
     if not 0 <= k <= 65535:
         raise ValueError("k must fit in an unsigned 16-bit integer")
+    if int(k) not in (2, 4, 6, 8):
+        raise ValueError("MOLE supports k in {2, 4, 6, 8}")
     return int(k)
 
 
 def _grid_dimensions(values: Sequence[Any]) -> Tuple[int, ...]:
     dimensions = []
     for value in values:
-        if not isinstance(value, (int, np.integer)) or isinstance(
-            value, (bool, np.bool_)
-        ):
+        if not isinstance(value, (int, np.integer, bool, np.bool_)):
             raise TypeError("Grid dimensions must be integers")
-        if not 0 < value <= 4294967295:
-            raise ValueError(
+        if value < 0 or value > 4294967295:
+            raise TypeError(
                 "Grid dimensions must fit in a positive unsigned 32-bit integer"
+            )
+        if value == 0:
+            raise ValueError(
+                "Grid dimensions must be positive"
             )
         dimensions.append(int(value))
     return tuple(dimensions)
@@ -45,7 +50,7 @@ def _grid_dimensions(values: Sequence[Any]) -> Tuple[int, ...]:
 def _grid_spacings(values: Sequence[Any]) -> Tuple[float, ...]:
     spacings = []
     for value in values:
-        if not isinstance(value, Real) or isinstance(value, bool):
+        if not isinstance(value, (Real, np.bool_)):
             raise TypeError("Grid spacings must be real numbers")
         spacings.append(float(value))
     return tuple(spacings)
@@ -94,7 +99,12 @@ def _parse_derivative(args: Tuple[Any, ...], kwargs: Dict[str, Any]):
         dc, nc = values[-2:]
         if dc is None or nc is None:
             raise TypeError("dc and nc must be coefficient sequences")
-        return dimensions, spacings, dc, nc
+        return (
+            dimensions,
+            spacings,
+            _integer_vector(dc, "dc"),
+            _integer_vector(nc, "nc"),
+        )
     return dimensions, spacings, None, None
 
 

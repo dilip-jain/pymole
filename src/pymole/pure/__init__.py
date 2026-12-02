@@ -20,6 +20,7 @@ from .boundary import (
     ScalarBoundaryConditions,
     add_scalar_bc,
     apply_scalar_bc_rhs,
+    apply_scalar_bc_rhs_1d,
     create_scalar_bc_lhs,
 )
 from .mole import (
@@ -34,11 +35,13 @@ from .mole import (
     MixedBC,
     RobinBC,
 )
+from .utils import Utils
 
 __all__ = [
     "add_scalar_bc",
     "create_scalar_bc_lhs",
     "apply_scalar_bc_rhs",
+    "apply_scalar_bc_rhs_1d",
     "ScalarBoundaryConditions",
     "BC1D",
     "BC2D",
@@ -64,4 +67,5 @@ __all__ = [
     "InterpolNtoC",
     "RobinBC",
     "MixedBC",
+    "Utils",
 ]

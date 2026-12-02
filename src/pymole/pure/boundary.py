@@ -328,6 +328,23 @@ def apply_scalar_bc_rhs(
     return result
 
 
+def apply_scalar_bc_rhs_1d(rhs, values, indices) -> np.ndarray:
+    """Apply the exact MOLE 1D RHS overload and return an updated copy."""
+    result = np.asarray(rhs, dtype=float)
+    if result.ndim != 1:
+        raise ValueError("rhs must be one-dimensional")
+    boundary_values = np.asarray(values, dtype=float).reshape(-1)
+    rows = np.asarray(indices, dtype=np.uintp).reshape(-1)
+    if boundary_values.size < rows.size:
+        raise ValueError("values must contain one entry for each index")
+    if np.any(rows >= result.size):
+        raise IndexError("indices contains an index outside rhs")
+    updated = result.copy()
+    for index, row in enumerate(rows):
+        updated[row] = boundary_values[index]
+    return updated
+
+
 def add_scalar_bc(
     matrix,
     rhs,
