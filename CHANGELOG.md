@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.0a2] - 2026-12-03
+
+### Added
+- Added MOLE operator algebra and sparse/grid utilities to both backends.
+- Added interpolation operators and expanded backend parity coverage.
+
+### Fixed
+- Aligned operator application, constructor validation, boundary RHS behavior,
+  and public exports across the Python and C++ backends.
+- Pinned upstream MOLE source for reproducible parity comparisons.
+
+### Limitations
+- The upstream `Interpol(bool type, ...)` overloads are not exposed.
+- `spsolve_eigen` is unavailable because this build does not enable Eigen.
+
 ## [0.1.0a1] - 2026-10-02
 
 ### Changed

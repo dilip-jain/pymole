@@ -22,7 +22,7 @@ from . import pure
 from .pure.boundary import BC1D, BC2D, BC3D, ScalarBoundaryConditions
 from .pure.operators import _normalize_grid
 
-__version__ = "0.1.0a1"
+__version__ = "0.1.0a2"
 
 BoundaryMode = Literal['periodic', 'nonperiodic']
 Boundary = Union[BoundaryMode, Tuple[BoundaryMode, ...]]
